@@ -470,7 +470,7 @@ public class ClassLevelPlugin : TerrariaPlugin
         int npcId = e.ID;
         if (npcId < 0 || npcId >= Main.maxNPCs) return;
         var npc = Main.npc[npcId];
-        if (!npc.active || npc.friendly || npc.townNPC || npc.life <= 0) return;
+        if (!npc.active || npc.friendly || npc.townNPC || npc.life <= 0 || npc.dontTakeDamage) return;
 
         var held = p.TPlayer.inventory[p.TPlayer.selectedItem];
         if (!WeaponMatches(held, cls)) return;
@@ -494,7 +494,13 @@ public class ClassLevelPlugin : TerrariaPlugin
         // Pastikan kill credit tetap ke pemain ini
         npc.lastInteraction = p.Index;
         npc.playerInteraction[p.Index] = true;
-        p.StrikeNPC(npcId, extraInt, 0f, 0);
+        npc.life -= extraInt;
+        if (npc.life <= 0)
+        {
+            npc.life = 0;
+            npc.checkDead();
+        }
+        TSPlayer.All.SendData(PacketTypes.NpcUpdate, "", npcId);
     }
 
     private void OnGameUpdate(EventArgs args)

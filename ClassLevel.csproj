@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>ClassLevel</AssemblyName>
+    <RootNamespace>ClassLevel</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- TShock 6.x = .NET 9 + Terraria 1.4.5.x -->
+    <PackageReference Include="TShock" Version="6.1.0">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
+    <PackageReference Include="YamlDotNet" Version="16.3.0" />
+  </ItemGroup>
+
+</Project>

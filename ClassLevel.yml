@@ -1,0 +1,93 @@
+# ClassLevel - pengaturan plugin. Ubah lalu jalankan /classadmin reload.
+# ExpOverrides: "NamaNPC": exp (nama NPCID atau angka ID). Isi 0 = tidak memberi EXP.
+
+MaxLevel: 100
+ForceClassSelection: true
+AutoGrantPermissions: true
+PlayerGroup: default
+OwnerGroup: owner
+
+# EXP naik level = Base + Linear*(L-1) + Quadratic*(L-1)^2
+LevelBaseExp: 40
+LevelLinearExp: 15
+LevelQuadraticExp: 1.5
+
+# EXP monster biasa = (nyawa * (1 + defense/20) * (1 + damage/150)) ^ ExpPower * ExpScale
+ExpMultiplier: 1
+SplitExpBetweenPlayers: false
+ExpPower: 0.6
+ExpScale: 0.4
+MinExp: 1
+UnlistedBossMultiplier: 4
+
+ExpOverrides:
+  # Boss sebelum Hardmode
+  KingSlime: 250
+  EyeofCthulhu: 450
+  EaterofWorldsHead: 650
+  BrainofCthulhu: 650
+  QueenBee: 750
+  Deerclops: 800
+  SkeletronHead: 1000
+  WallofFlesh: 2800
+  # Boss Hardmode
+  QueenSlimeBoss: 2200
+  Retinazer: 1800
+  Spazmatism: 1800
+  TheDestroyer: 3600
+  SkeletronPrime: 4000
+  Plantera: 7000
+  Golem: 9000
+  DukeFishron: 9000
+  HallowBoss: 11000
+  CultistBoss: 8000
+  LunarTowerSolar: 4000
+  LunarTowerVortex: 4000
+  LunarTowerNebula: 4000
+  LunarTowerStardust: 4000
+  MoonLordCore: 40000
+  MoonLordHead: 1500
+  MoonLordHand: 1500
+  # Mini boss dan event
+  DD2DarkMageT1: 500
+  DD2DarkMageT3: 1500
+  DD2OgreT2: 1200
+  DD2OgreT3: 2500
+  DD2Betsy: 5000
+  Mothron: 3500
+  PirateShip: 4500
+  MartianSaucerCore: 5000
+  MourningWood: 2500
+  Pumpking: 6000
+  Everscream: 2500
+  IceQueen: 6000
+  SantaNK1: 3500
+  Paladin: 2000
+  Mimic: 600
+  BigMimicCorruption: 2000
+  BigMimicCrimson: 2000
+  BigMimicHallow: 2000
+  WyvernHead: 600
+  BloodNautilus: 2500
+  DungeonGuardian: 3000
+  # Bagian boss (tidak memberi EXP)
+  SkeletronHand: 0
+  WallofFleshEye: 0
+  PrimeCannon: 0
+  PrimeSaw: 0
+  PrimeVice: 0
+  PrimeLaser: 0
+  GolemHead: 0
+  GolemHeadFree: 0
+  GolemFistLeft: 0
+  GolemFistRight: 0
+  PlanterasTentacle: 0
+  PlanterasHook: 0
+
+# Bonus kelas (persen per level)
+MeleeDamagePerLevel: 0.5
+RangerDamagePerLevel: 0.5
+MageDamagePerLevel: 0.5
+SummonerDamagePerLevel: 0.6
+CritChancePerLevel: 0.25
+RangerRapidShotPerLevel: 0.3

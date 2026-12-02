@@ -1,0 +1,647 @@
+using System.Reflection;
+using System.Text.Json;
+using Microsoft.Xna.Framework;
+using Terraria;
+using Terraria.ID;
+using Terraria.ModLoader;
+using TerrariaApi.Server;
+using TShockAPI;
+using TShockAPI.Hooks;
+using YamlDotNet.Serialization;
+
+namespace ClassLevel;
+
+public enum PlayerClass { None, Melee, Ranger, Mage, Summoner }
+
+public class PlayerData
+{
+    public string Class { get; set; } = "None";
+    public int Level { get; set; } = 1;
+    public int Exp { get; set; } = 0;
+
+    public PlayerClass GetClass() =>
+        Enum.TryParse<PlayerClass>(Class, true, out var c) ? c : PlayerClass.None;
+}
+
+public class ClassLevelConfig
+{
+    // ===== Umum =====
+    public int MaxLevel { get; set; } = 100;
+    public bool ForceClassSelection { get; set; } = true;
+
+    // Beri permission otomatis saat server start (default: classlevel.use, owner: classlevel.admin)
+    public bool AutoGrantPermissions { get; set; } = true;
+    public string PlayerGroup { get; set; } = "default";
+    public string OwnerGroup { get; set; } = "owner";
+
+    // ===== Kurva level =====
+    // EXP untuk naik dari level L: Base + Linear*(L-1) + Quadratic*(L-1)^2
+    // Default: level 1->2 = 40 EXP, total sampai level 100 sekitar 554 ribu EXP.
+    public double LevelBaseExp { get; set; } = 40;
+    public double LevelLinearExp { get; set; } = 15;
+    public double LevelQuadraticExp { get; set; } = 1.5;
+
+    // ===== EXP monster =====
+    // Pengali global semua EXP (0.5 = lebih sulit, 2 = lebih mudah)
+    public double ExpMultiplier { get; set; } = 1.0;
+    // Jika true, EXP dibagi rata ke semua pemain yang ikut memukul. Jika false, semua dapat penuh.
+    public bool SplitExpBetweenPlayers { get; set; } = false;
+
+    // Rumus monster biasa: EXP = (nyawa * (1 + defense/20) * (1 + damage/150)) ^ ExpPower * ExpScale
+    // Contoh: Blue Slime ~3 EXP, Zombie ~5, Armored Skeleton ~17, musuh Solar Pillar ~90.
+    public double ExpPower { get; set; } = 0.6;
+    public double ExpScale { get; set; } = 0.4;
+    public int MinExp { get; set; } = 1;
+    // Boss/mini boss yang tidak ada di daftar ExpOverrides memakai rumus x pengali ini
+    public double UnlistedBossMultiplier { get; set; } = 4.0;
+
+    // Penentu EXP khusus per NPC (nama NPCID atau angka ID). 0 = tidak memberi EXP.
+    public Dictionary<string, int> ExpOverrides { get; set; } = DefaultOverrides();
+
+    // ===== Bonus kelas =====
+    // Persen bonus damage per level (level 100 x 0.5 = +50%)
+    public double MeleeDamagePerLevel { get; set; } = 0.5;
+    public double RangerDamagePerLevel { get; set; } = 0.5;
+    public double MageDamagePerLevel { get; set; } = 0.5;
+    public double SummonerDamagePerLevel { get; set; } = 0.6; // termasuk "kekuatan minion"
+    // Persen peluang crit tambahan per level (level 100 x 0.25 = 25%)
+    public double CritChancePerLevel { get; set; } = 0.25;
+    // Ranger: peluang "tembakan cepat" (serangan tambahan 60%) per level
+    public double RangerRapidShotPerLevel { get; set; } = 0.3;
+
+    private static Dictionary<string, int> DefaultOverrides() => new()
+    {
+        // --- Boss sebelum Hardmode ---
+        ["KingSlime"] = 250,
+        ["EyeofCthulhu"] = 450,
+        ["EaterofWorldsHead"] = 650,   // diberikan sekali saat segmen terakhir mati
+        ["BrainofCthulhu"] = 650,
+        ["QueenBee"] = 750,
+        ["Deerclops"] = 800,
+        ["SkeletronHead"] = 1000,
+        ["WallofFlesh"] = 2800,
+
+        // --- Boss Hardmode ---
+        ["QueenSlimeBoss"] = 2200,
+        ["Retinazer"] = 1800,
+        ["Spazmatism"] = 1800,
+        ["TheDestroyer"] = 3600,
+        ["SkeletronPrime"] = 4000,
+        ["Plantera"] = 7000,
+        ["Golem"] = 9000,
+        ["DukeFishron"] = 9000,
+        ["HallowBoss"] = 11000,        // Empress of Light
+        ["CultistBoss"] = 8000,        // Lunatic Cultist
+        ["LunarTowerSolar"] = 4000,
+        ["LunarTowerVortex"] = 4000,
+        ["LunarTowerNebula"] = 4000,
+        ["LunarTowerStardust"] = 4000,
+        ["MoonLordCore"] = 40000,
+        ["MoonLordHead"] = 1500,
+        ["MoonLordHand"] = 1500,
+
+        // --- Mini boss & event ---
+        ["DD2DarkMageT1"] = 500,
+        ["DD2DarkMageT3"] = 1500,
+        ["DD2OgreT2"] = 1200,
+        ["DD2OgreT3"] = 2500,
+        ["DD2Betsy"] = 5000,
+        ["Mothron"] = 3500,
+        ["PirateShip"] = 4500,         // Flying Dutchman
+        ["MartianSaucerCore"] = 5000,
+        ["MourningWood"] = 2500,
+        ["Pumpking"] = 6000,
+        ["Everscream"] = 2500,
+        ["IceQueen"] = 6000,
+        ["SantaNK1"] = 3500,
+        ["Paladin"] = 2000,
+        ["Mimic"] = 600,
+        ["BigMimicCorruption"] = 2000,
+        ["BigMimicCrimson"] = 2000,
+        ["BigMimicHallow"] = 2000,
+        ["WyvernHead"] = 600,
+        ["BloodNautilus"] = 2500,      // Dreadnautilus
+        ["DungeonGuardian"] = 3000,
+
+        // --- Bagian boss (tidak memberi EXP sendiri) ---
+        ["SkeletronHand"] = 0,
+        ["WallofFleshEye"] = 0,
+        ["PrimeCannon"] = 0,
+        ["PrimeSaw"] = 0,
+        ["PrimeVice"] = 0,
+        ["PrimeLaser"] = 0,
+        ["GolemHead"] = 0,
+        ["GolemHeadFree"] = 0,
+        ["GolemFistLeft"] = 0,
+        ["GolemFistRight"] = 0,
+        ["PlanterasTentacle"] = 0,
+        ["PlanterasHook"] = 0,
+    };
+
+    public const string FileName = "ClassLevel.yml";
+
+    private const string Header =
+        "# ClassLevel - pengaturan plugin. Ubah lalu jalankan /classadmin reload.\n" +
+        "# ExpOverrides: \"NamaNPC\": exp (nama NPCID atau angka ID). Isi 0 = tidak memberi EXP.\n\n";
+
+    public static ClassLevelConfig Load(string path)
+    {
+        var deserializer = new DeserializerBuilder().IgnoreUnmatchedProperties().Build();
+        var serializer = new SerializerBuilder().Build();
+        ClassLevelConfig cfg = new();
+        try
+        {
+            if (File.Exists(path))
+            {
+                cfg = deserializer.Deserialize<ClassLevelConfig>(File.ReadAllText(path)) ?? new();
+            }
+            else
+            {
+                // Migrasi otomatis dari ClassLevel.json versi sebelumnya (jika ada)
+                var legacy = Path.ChangeExtension(path, ".json");
+                if (File.Exists(legacy))
+                    cfg = JsonSerializer.Deserialize<ClassLevelConfig>(File.ReadAllText(legacy)) ?? new();
+                File.WriteAllText(path, Header + serializer.Serialize(cfg));
+            }
+        }
+        catch (Exception ex)
+        {
+            TShock.Log.ConsoleError($"[ClassLevel] Gagal membaca config: {ex.Message}");
+        }
+        return cfg;
+    }
+}
+
+[ApiVersion(2, 1)]
+public class ClassLevelPlugin : TerrariaPlugin
+{
+    public const string PermUse = "classlevel.use";
+    public const string PermAdmin = "classlevel.admin";
+
+    public override string Name => "ClassLevel";
+    public override string Author => "Claude";
+    public override string Description => "Pilih kelas (Melee/Ranger/Mage/Summoner), EXP, level 1-100, dan bonus kelas.";
+    public override Version Version => new(1, 1, 0);
+
+    private ClassLevelConfig _cfg = new();
+    private Dictionary<int, int> _overrides = new();
+    private Dictionary<string, PlayerData> _data = new();
+    private readonly object _lock = new();
+    private string _dataPath = "";
+    private int _frame;
+    private int _seconds;
+
+    // (level minimum, buff) per kelas — dipasang ulang tiap beberapa detik
+    private static readonly Dictionary<PlayerClass, (int Level, int Buff)[]> BuffTiers = new()
+    {
+        [PlayerClass.Melee] = new[]
+        {
+            (5, BuffID.Ironskin), (25, BuffID.Endurance), (50, BuffID.Wrath), (75, BuffID.Rage)
+        },
+        [PlayerClass.Ranger] = new[]
+        {
+            (5, BuffID.Archery), (25, BuffID.Swiftness), (50, BuffID.AmmoReservation), (75, BuffID.Rage)
+        },
+        [PlayerClass.Mage] = new[]
+        {
+            (5, BuffID.ManaRegeneration), (25, BuffID.MagicPower), (50, BuffID.Clairvoyance), (75, BuffID.Rage)
+        },
+        [PlayerClass.Summoner] = new[]
+        {
+            (5, BuffID.Summoning), (40, BuffID.Bewitched), (60, BuffID.Wrath)
+        },
+    };
+
+    public ClassLevelPlugin(Main game) : base(game) { }
+
+    public override void Initialize()
+    {
+        _cfg = ClassLevelConfig.Load(Path.Combine(TShock.SavePath, ClassLevelConfig.FileName));
+        ResolveOverrides();
+        _dataPath = Path.Combine(TShock.SavePath, "ClassLevelPlayers.json");
+        LoadData();
+
+        ServerApi.Hooks.NpcKilled.Register(this, OnNpcKilled);
+        ServerApi.Hooks.GameUpdate.Register(this, OnGameUpdate);
+        ServerApi.Hooks.ServerLeave.Register(this, OnLeave);
+        ServerApi.Hooks.GamePostInitialize.Register(this, OnPostInitialize);
+        PlayerHooks.PlayerPostLogin += OnPostLogin;
+        GetDataHandlers.NPCStrike += OnNpcStrike;
+
+        Commands.ChatCommands.Add(new Command(PermUse, CmdClass, "class", "kelas"));
+        Commands.ChatCommands.Add(new Command(PermUse, CmdExp, "exp", "level"));
+        Commands.ChatCommands.Add(new Command(PermAdmin, CmdAdmin, "classadmin"));
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            ServerApi.Hooks.NpcKilled.Deregister(this, OnNpcKilled);
+            ServerApi.Hooks.GameUpdate.Deregister(this, OnGameUpdate);
+            ServerApi.Hooks.ServerLeave.Deregister(this, OnLeave);
+            ServerApi.Hooks.GamePostInitialize.Deregister(this, OnPostInitialize);
+            PlayerHooks.PlayerPostLogin -= OnPostLogin;
+            GetDataHandlers.NPCStrike -= OnNpcStrike;
+            SaveData();
+        }
+        base.Dispose(disposing);
+    }
+
+    // ---------- Permission ----------
+
+    private void OnPostInitialize(EventArgs args)
+    {
+        if (!_cfg.AutoGrantPermissions) return;
+        Grant(_cfg.PlayerGroup, PermUse);
+        Grant(_cfg.OwnerGroup, PermUse);
+        Grant(_cfg.OwnerGroup, PermAdmin);
+    }
+
+    private static void Grant(string group, string perm)
+    {
+        try
+        {
+            var g = TShock.Groups.GetGroupByName(group);
+            if (g == null)
+            {
+                TShock.Log.ConsoleInfo($"[ClassLevel] Grup '{group}' tidak ada, lewati permission {perm}.");
+                return;
+            }
+            if (g.HasPermission(perm)) return;
+            TShock.Groups.AddPermissions(group, new List<string> { perm });
+            TShock.Log.ConsoleInfo($"[ClassLevel] Permission {perm} diberikan ke grup '{group}'.");
+        }
+        catch (Exception ex)
+        {
+            TShock.Log.ConsoleError($"[ClassLevel] Gagal memberi {perm} ke '{group}': {ex.Message}");
+        }
+    }
+
+    // ---------- Data ----------
+
+    private void ResolveOverrides()
+    {
+        _overrides = new();
+        foreach (var (key, exp) in _cfg.ExpOverrides)
+        {
+            int? id = ResolveNpcId(key);
+            if (id == null)
+                TShock.Log.ConsoleError($"[ClassLevel] ExpOverrides: NPC '{key}' tidak dikenal, dilewati.");
+            else
+                _overrides[id.Value] = Math.Max(0, exp);
+        }
+    }
+
+    private static int? ResolveNpcId(string key)
+    {
+        if (int.TryParse(key, out var id)) return id;
+        var f = typeof(NPCID).GetField(key, BindingFlags.Public | BindingFlags.Static);
+        if (f == null) return null;
+        var val = f.GetRawConstantValue() ?? f.GetValue(null);
+        return val == null ? null : Convert.ToInt32(val);
+    }
+
+    private void LoadData()
+    {
+        try
+        {
+            if (File.Exists(_dataPath))
+                _data = JsonSerializer.Deserialize<Dictionary<string, PlayerData>>(File.ReadAllText(_dataPath)) ?? new();
+        }
+        catch (Exception ex)
+        {
+            TShock.Log.ConsoleError($"[ClassLevel] Gagal membaca data pemain: {ex.Message}");
+        }
+    }
+
+    private void SaveData()
+    {
+        try
+        {
+            lock (_lock)
+                File.WriteAllText(_dataPath, JsonSerializer.Serialize(_data, new JsonSerializerOptions { WriteIndented = true }));
+        }
+        catch (Exception ex)
+        {
+            TShock.Log.ConsoleError($"[ClassLevel] Gagal menyimpan data: {ex.Message}");
+        }
+    }
+
+    private bool TryGet(TSPlayer? p, out PlayerData data)
+    {
+        data = null!;
+        if (p == null || !p.IsLoggedIn || p.Account == null) return false;
+        lock (_lock)
+        {
+            if (!_data.TryGetValue(p.Account.Name, out data!))
+            {
+                data = new PlayerData();
+                _data[p.Account.Name] = data;
+            }
+        }
+        return true;
+    }
+
+    // ---------- Rumus ----------
+
+    public int ExpNeeded(int level)
+    {
+        int n = level - 1;
+        return (int)Math.Max(1, Math.Round(_cfg.LevelBaseExp + _cfg.LevelLinearExp * n + _cfg.LevelQuadraticExp * n * n));
+    }
+
+    private static bool IsEater(int type) =>
+        type == NPCID.EaterofWorldsHead || type == NPCID.EaterofWorldsBody || type == NPCID.EaterofWorldsTail;
+
+    // Mengembalikan EXP untuk NPC yang mati (0 = tidak memberi EXP)
+    private int ComputeExp(NPC npc)
+    {
+        if (npc.friendly || npc.townNPC || npc.SpawnedFromStatue || npc.catchItem > 0) return 0;
+        if (npc.type == NPCID.TargetDummy || npc.lifeMax <= 5) return 0;
+        if (npc.realLife >= 0) return 0; // segmen cacing selain kepala: nyawa dibagi, jangan dihitung berkali-kali
+
+        // Eater of Worlds: tiap segmen punya nyawa sendiri, EXP hanya saat segmen terakhir mati
+        if (IsEater(npc.type))
+        {
+            bool others = Main.npc.Any(n => n != null && n.active && n.whoAmI != npc.whoAmI && IsEater(n.type));
+            if (others) return 0;
+            return _overrides.TryGetValue(NPCID.EaterofWorldsHead, out var eow)
+                ? eow : FormulaExp(npc, true);
+        }
+
+        if (_overrides.TryGetValue(npc.type, out var fixedExp)) return fixedExp;
+        return FormulaExp(npc, npc.boss);
+    }
+
+    private int FormulaExp(NPC npc, bool boss)
+    {
+        double power = npc.lifeMax * (1 + npc.defense / 20.0) * (1 + npc.damage / 150.0);
+        double exp = Math.Pow(power, _cfg.ExpPower) * _cfg.ExpScale;
+        if (boss) exp *= _cfg.UnlistedBossMultiplier;
+        return (int)Math.Max(_cfg.MinExp, Math.Round(exp));
+    }
+
+    private double DamagePerLevel(PlayerClass c) => c switch
+    {
+        PlayerClass.Melee => _cfg.MeleeDamagePerLevel,
+        PlayerClass.Ranger => _cfg.RangerDamagePerLevel,
+        PlayerClass.Mage => _cfg.MageDamagePerLevel,
+        PlayerClass.Summoner => _cfg.SummonerDamagePerLevel,
+        _ => 0
+    };
+
+    private static bool WeaponMatches(Item? item, PlayerClass c)
+    {
+        if (item == null || item.IsAir || item.damage <= 0) return false;
+        var dc = item.DamageType;
+        return c switch
+        {
+            PlayerClass.Melee => dc.CountsAsClass(DamageClass.Melee),
+            PlayerClass.Ranger => dc.CountsAsClass(DamageClass.Ranged),
+            PlayerClass.Mage => dc.CountsAsClass(DamageClass.Magic),
+            PlayerClass.Summoner => dc.CountsAsClass(DamageClass.Summon),
+            _ => false
+        };
+    }
+
+    // ---------- Hook ----------
+
+    private void OnPostLogin(PlayerPostLoginEventArgs args)
+    {
+        var p = args.Player;
+        if (!TryGet(p, out var d)) return;
+
+        if (d.GetClass() == PlayerClass.None)
+        {
+            p.SendInfoMessage("Selamat datang! Pilih kelas kamu dulu dengan perintah:");
+            p.SendInfoMessage("/class melee | /class ranger | /class mage | /class summoner");
+        }
+        else
+        {
+            p.SendSuccessMessage($"Kelas: {d.Class} | Level {d.Level} | EXP {d.Exp}/{ExpNeeded(d.Level)}");
+        }
+    }
+
+    private void OnLeave(LeaveEventArgs args)
+    {
+        SaveData();
+    }
+
+    private void OnNpcKilled(NpcKilledEventArgs args)
+    {
+        var npc = args.npc;
+        if (npc == null) return;
+
+        int baseExp = ComputeExp(npc);
+        if (baseExp <= 0) return;
+
+        var rewarded = new HashSet<int>();
+        for (int i = 0; i < Main.maxPlayers; i++)
+            if (npc.playerInteraction[i]) rewarded.Add(i);
+        if (npc.lastInteraction >= 0 && npc.lastInteraction < Main.maxPlayers)
+            rewarded.Add(npc.lastInteraction);
+
+        // hanya hitung pemain yang valid dan sudah punya kelas
+        var eligible = new List<(TSPlayer P, PlayerData D)>();
+        foreach (var idx in rewarded)
+        {
+            var p = TShock.Players[idx];
+            if (p == null || !p.Active || !TryGet(p, out var d)) continue;
+            if (d.GetClass() == PlayerClass.None) continue;
+            eligible.Add((p, d));
+        }
+        if (eligible.Count == 0) return;
+
+        double total = baseExp * _cfg.ExpMultiplier;
+        if (_cfg.SplitExpBetweenPlayers) total /= eligible.Count;
+        int exp = (int)Math.Max(1, Math.Round(total));
+
+        foreach (var (p, d) in eligible)
+            GiveExp(p, d, exp);
+    }
+
+    private void OnNpcStrike(object? sender, GetDataHandlers.NPCStrikeEventArgs e)
+    {
+        if (e.Handled) return;
+        var p = e.Player;
+        if (!TryGet(p, out var d)) return;
+        var cls = d.GetClass();
+        if (cls == PlayerClass.None) return;
+
+        int npcId = e.ID;
+        if (npcId < 0 || npcId >= Main.maxNPCs) return;
+        var npc = Main.npc[npcId];
+        if (!npc.active || npc.friendly || npc.townNPC || npc.life <= 0) return;
+
+        var held = p.TPlayer.inventory[p.TPlayer.selectedItem];
+        if (!WeaponMatches(held, cls)) return;
+
+        double baseDmg = e.Damage;
+        double extra = baseDmg * (d.Level * DamagePerLevel(cls) / 100.0);
+
+        // Bonus critical: kalau hit bukan crit, ada peluang jadi "crit" (+100% damage dasar)
+        bool wasCrit = Convert.ToInt32(e.Critical) != 0;
+        if (!wasCrit && Random.Shared.NextDouble() < d.Level * _cfg.CritChancePerLevel / 100.0)
+            extra += baseDmg;
+
+        // Ranger: bonus kecepatan serangan (tembakan cepat)
+        if (cls == PlayerClass.Ranger &&
+            Random.Shared.NextDouble() < d.Level * _cfg.RangerRapidShotPerLevel / 100.0)
+            extra += baseDmg * 0.6;
+
+        int extraInt = (int)extra;
+        if (extraInt < 1) return;
+
+        // Pastikan kill credit tetap ke pemain ini
+        npc.lastInteraction = p.Index;
+        npc.playerInteraction[p.Index] = true;
+        p.DamageNPC(npc, extraInt);
+    }
+
+    private void OnGameUpdate(EventArgs args)
+    {
+        if (++_frame < 60) return;
+        _frame = 0;
+        _seconds++;
+
+        foreach (var p in TShock.Players)
+        {
+            if (p == null || !p.Active || !TryGet(p, out var d)) continue;
+            var cls = d.GetClass();
+
+            if (cls == PlayerClass.None)
+            {
+                if (_cfg.ForceClassSelection)
+                {
+                    p.SetBuff(BuffID.Frozen, 120); // tahan sampai pilih kelas
+                    if (_seconds % 5 == 0)
+                        p.SendWarningMessage("Pilih kelas dulu: /class melee | ranger | mage | summoner");
+                }
+                continue;
+            }
+
+            if (_seconds % 5 == 0 && BuffTiers.TryGetValue(cls, out var tiers))
+                foreach (var (lvl, buff) in tiers)
+                    if (d.Level >= lvl) p.SetBuff(buff, 600);
+        }
+
+        if (_seconds % 60 == 0) SaveData();
+    }
+
+    // ---------- EXP & Level ----------
+
+    private void GiveExp(TSPlayer p, PlayerData d, int amount)
+    {
+        if (d.Level >= _cfg.MaxLevel) return;
+        d.Exp += amount;
+        p.SendData(PacketTypes.CreateCombatText, $"+{amount} EXP", (int)Color.Yellow.PackedValue, p.X, p.Y);
+
+        while (d.Level < _cfg.MaxLevel && d.Exp >= ExpNeeded(d.Level))
+        {
+            d.Exp -= ExpNeeded(d.Level);
+            d.Level++;
+            p.SendMessage($"Selamat! Anda naik ke Level {d.Level}!", Color.Gold);
+            p.SendData(PacketTypes.CreateCombatText, $"LEVEL {d.Level}!", (int)Color.Gold.PackedValue, p.X, p.Y);
+        }
+        if (d.Level >= _cfg.MaxLevel) d.Exp = 0;
+    }
+
+    // ---------- Perintah ----------
+
+    private void CmdClass(CommandArgs a)
+    {
+        var p = a.Player;
+        if (!TryGet(p, out var d)) { p.SendErrorMessage("Login dulu."); return; }
+
+        if (a.Parameters.Count == 0)
+        {
+            if (d.GetClass() == PlayerClass.None)
+                p.SendInfoMessage("Pilih: /class melee | ranger | mage | summoner");
+            else
+                p.SendInfoMessage($"Kelas: {d.Class} | Level {d.Level}/{_cfg.MaxLevel} | EXP {d.Exp}/{ExpNeeded(d.Level)}");
+            return;
+        }
+
+        if (d.GetClass() != PlayerClass.None)
+        {
+            p.SendErrorMessage($"Kamu sudah memilih kelas {d.Class}. Minta admin untuk reset.");
+            return;
+        }
+
+        var name = a.Parameters[0].ToLowerInvariant();
+        PlayerClass? chosen = name switch
+        {
+            "melee" or "mele" => PlayerClass.Melee,
+            "ranger" => PlayerClass.Ranger,
+            "mage" => PlayerClass.Mage,
+            "summoner" => PlayerClass.Summoner,
+            _ => null
+        };
+        if (chosen == null)
+        {
+            p.SendErrorMessage("Kelas tidak dikenal. Pilih: melee, ranger, mage, summoner.");
+            return;
+        }
+
+        d.Class = chosen.Value.ToString();
+        p.SetBuff(BuffID.Frozen, 1); // lepas freeze
+        p.SendSuccessMessage($"Kamu sekarang seorang {d.Class}! Bunuh monster untuk mendapat EXP.");
+        SaveData();
+    }
+
+    private void CmdExp(CommandArgs a)
+    {
+        if (!TryGet(a.Player, out var d)) { a.Player.SendErrorMessage("Login dulu."); return; }
+        if (d.GetClass() == PlayerClass.None) { a.Player.SendInfoMessage("Belum memilih kelas. /class"); return; }
+        var cls = d.GetClass();
+        a.Player.SendInfoMessage($"[{d.Class}] Level {d.Level}/{_cfg.MaxLevel} | EXP {d.Exp}/{ExpNeeded(d.Level)}");
+        a.Player.SendInfoMessage(
+            $"Bonus damage +{d.Level * DamagePerLevel(cls):0.#}% | Bonus crit +{d.Level * _cfg.CritChancePerLevel:0.#}%");
+    }
+
+    // /classadmin setlevel <pemain> <level> | reset <pemain> | setclass <pemain> <kelas> | reload
+    private void CmdAdmin(CommandArgs a)
+    {
+        if (a.Parameters.Count == 1 && a.Parameters[0].Equals("reload", StringComparison.OrdinalIgnoreCase))
+        {
+            _cfg = ClassLevelConfig.Load(Path.Combine(TShock.SavePath, ClassLevelConfig.FileName));
+            ResolveOverrides();
+            a.Player.SendSuccessMessage("Config ClassLevel dimuat ulang.");
+            return;
+        }
+
+        if (a.Parameters.Count < 2)
+        {
+            a.Player.SendErrorMessage("Pakai: /classadmin reload | setlevel <pemain> <level> | reset <pemain> | setclass <pemain> <kelas>");
+            return;
+        }
+        var sub = a.Parameters[0].ToLowerInvariant();
+        var found = TSPlayer.FindByNameOrID(a.Parameters[1]);
+        if (found.Count != 1) { a.Player.SendErrorMessage("Pemain tidak ditemukan / ambigu."); return; }
+        var target = found[0];
+        if (!TryGet(target, out var d)) { a.Player.SendErrorMessage("Pemain belum login."); return; }
+
+        switch (sub)
+        {
+            case "setlevel" when a.Parameters.Count >= 3 && int.TryParse(a.Parameters[2], out var lvl):
+                d.Level = Math.Clamp(lvl, 1, _cfg.MaxLevel);
+                d.Exp = 0;
+                a.Player.SendSuccessMessage($"Level {target.Name} = {d.Level}");
+                break;
+            case "reset":
+                d.Class = "None"; d.Level = 1; d.Exp = 0;
+                a.Player.SendSuccessMessage($"{target.Name} direset.");
+                target.SendInfoMessage("Datamu direset. Pilih kelas lagi dengan /class.");
+                break;
+            case "setclass" when a.Parameters.Count >= 3 && Enum.TryParse<PlayerClass>(a.Parameters[2], true, out var c) && c != PlayerClass.None:
+                d.Class = c.ToString();
+                a.Player.SendSuccessMessage($"Kelas {target.Name} = {d.Class}");
+                break;
+            default:
+                a.Player.SendErrorMessage("Argumen tidak valid.");
+                return;
+        }
+        SaveData();
+    }
+}

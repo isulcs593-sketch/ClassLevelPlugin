@@ -22,6 +22,35 @@ public class PlayerData
         Enum.TryParse<PlayerClass>(Class, true, out var c) ? c : PlayerClass.None;
 }
 
+// ===== Bonus per kelas (semua nilai dalam persen per level) =====
+public class MeleeBonus
+{
+    public double DamagePerLevel { get; set; } = 0.5;   // bonus damage senjata melee
+    public double CritPerLevel { get; set; } = 0.5;     // bonus peluang critical hit
+    public double DefensePerLevel { get; set; } = 0.5;  // buff pertahanan: damage yang diterima berkurang
+}
+
+public class RangerBonus
+{
+    public double DamagePerLevel { get; set; } = 0.5;       // bonus damage senjata jarak jauh
+    public double CritPerLevel { get; set; } = 0.5;         // bonus peluang critical hit
+    public double AttackSpeedPerLevel { get; set; } = 0.5;  // bonus kecepatan serangan (peluang serangan ekstra)
+}
+
+public class MageBonus
+{
+    public double DamagePerLevel { get; set; } = 0.5;  // bonus magic damage
+    public double CritPerLevel { get; set; } = 0.5;    // bonus critical hit magic
+    public double ManaPerLevel { get; set; } = 0.5;    // buff mana: mana yang terpakai dikembalikan
+}
+
+public class SummonerBonus
+{
+    public double DamagePerLevel { get; set; } = 0.5;          // bonus summon damage (senjata summon)
+    public double MinionPowerPerLevel { get; set; } = 0.5;     // bonus kekuatan minion (saat minion aktif)
+    public double SummonAbilityPerLevel { get; set; } = 0.5;   // buff kemampuan summon (slot minion tambahan)
+}
+
 public class ClassLevelConfig
 {
     // ===== Umum =====
@@ -69,15 +98,19 @@ public class ClassLevelConfig
     public Dictionary<string, int> ExpOverrides { get; set; } = DefaultOverrides();
 
     // ===== Bonus kelas =====
-    // Persen bonus damage per level (level 100 x 0.5 = +50%)
-    public double MeleeDamagePerLevel { get; set; } = 0.5;
-    public double RangerDamagePerLevel { get; set; } = 0.5;
-    public double MageDamagePerLevel { get; set; } = 0.5;
-    public double SummonerDamagePerLevel { get; set; } = 0.6; // termasuk "kekuatan minion"
-    // Persen peluang crit tambahan per level (level 100 x 0.25 = 25%)
-    public double CritChancePerLevel { get; set; } = 0.25;
-    // Ranger: peluang "tembakan cepat" (serangan tambahan 60%) per level
-    public double RangerRapidShotPerLevel { get; set; } = 0.3;
+    public MeleeBonus Melee { get; set; } = new();
+    public RangerBonus Ranger { get; set; } = new();
+    public MageBonus Mage { get; set; } = new();
+    public SummonerBonus Summoner { get; set; } = new();
+
+    // Batas maksimal agar tidak kebal / mana tak terbatas
+    public double MaxDefensePercent { get; set; } = 75;
+    public double MaxManaRefundPercent { get; set; } = 75;
+    // Ranger: serangan ekstra bernilai sekian kali damage serangan asli
+    public double RapidShotDamageMultiplier { get; set; } = 0.6;
+    // Summoner: poin kemampuan = level x SummonAbilityPerLevel.
+    // Poin >= nilai pertama => buff Summoning (+1 minion), poin >= nilai kedua => buff Bewitched (+1 minion)
+    public List<double> SummonSlotThresholds { get; set; } = new() { 10, 30 };
 
     private static Dictionary<string, int> DefaultOverrides() => new()
     {
@@ -191,7 +224,7 @@ public class ClassLevelPlugin : TerrariaPlugin
     public override string Name => "ClassLevel";
     public override string Author => "Claude";
     public override string Description => "Pilih kelas (Melee/Ranger/Mage/Summoner), EXP, level 1-100, dan bonus kelas.";
-    public override Version Version => new(1, 1, 0);
+    public override Version Version => new(1, 2, 0);
 
     private ClassLevelConfig _cfg = new();
     private Dictionary<int, int> _overrides = new();
@@ -201,26 +234,11 @@ public class ClassLevelPlugin : TerrariaPlugin
     private int _frame;
     private int _seconds;
 
-    // (level minimum, buff) per kelas — dipasang ulang tiap beberapa detik
-    private static readonly Dictionary<PlayerClass, (int Level, int Buff)[]> BuffTiers = new()
-    {
-        [PlayerClass.Melee] = new[]
-        {
-            (5, BuffID.Ironskin), (25, BuffID.Endurance), (50, BuffID.Wrath), (75, BuffID.Rage)
-        },
-        [PlayerClass.Ranger] = new[]
-        {
-            (5, BuffID.Archery), (25, BuffID.Swiftness), (50, BuffID.AmmoReservation), (75, BuffID.Rage)
-        },
-        [PlayerClass.Mage] = new[]
-        {
-            (5, BuffID.ManaRegeneration), (25, BuffID.MagicPower), (50, BuffID.Clairvoyance), (75, BuffID.Rage)
-        },
-        [PlayerClass.Summoner] = new[]
-        {
-            (5, BuffID.Summoning), (40, BuffID.Bewitched), (60, BuffID.Wrath)
-        },
-    };
+    // Pelacak per pemain untuk bonus pertahanan (Melee) dan mana (Mage)
+    private readonly int[] _lastLife = new int[256];
+    private readonly int[] _lastMana = new int[256];
+    private readonly double[] _defensePool = new double[256];
+    private readonly double[] _manaPool = new double[256];
 
     public ClassLevelPlugin(Main game) : base(game) { }
 
@@ -355,7 +373,7 @@ public class ClassLevelPlugin : TerrariaPlugin
         return true;
     }
 
-    // ---------- Rumus ----------
+    // ---------- Rumus EXP ----------
 
     public int ExpNeeded(int level)
     {
@@ -394,14 +412,45 @@ public class ClassLevelPlugin : TerrariaPlugin
         return (int)Math.Max(_cfg.MinExp, Math.Round(exp));
     }
 
-    private double DamagePerLevel(PlayerClass c) => c switch
+    // ---------- Rumus bonus kelas (semua dalam persen) ----------
+
+    private double DamagePct(PlayerClass c, int level) => level * c switch
     {
-        PlayerClass.Melee => _cfg.MeleeDamagePerLevel,
-        PlayerClass.Ranger => _cfg.RangerDamagePerLevel,
-        PlayerClass.Mage => _cfg.MageDamagePerLevel,
-        PlayerClass.Summoner => _cfg.SummonerDamagePerLevel,
+        PlayerClass.Melee => _cfg.Melee.DamagePerLevel,
+        PlayerClass.Ranger => _cfg.Ranger.DamagePerLevel,
+        PlayerClass.Mage => _cfg.Mage.DamagePerLevel,
+        PlayerClass.Summoner => _cfg.Summoner.DamagePerLevel,
         _ => 0
     };
+
+    private double CritPct(PlayerClass c, int level) => level * c switch
+    {
+        PlayerClass.Melee => _cfg.Melee.CritPerLevel,
+        PlayerClass.Ranger => _cfg.Ranger.CritPerLevel,
+        PlayerClass.Mage => _cfg.Mage.CritPerLevel,
+        _ => 0
+    };
+
+    private double DefensePct(int level) =>
+        Math.Min(_cfg.MaxDefensePercent, level * _cfg.Melee.DefensePerLevel);
+
+    private double AttackSpeedPct(int level) => level * _cfg.Ranger.AttackSpeedPerLevel;
+
+    private double ManaRefundPct(int level) =>
+        Math.Min(_cfg.MaxManaRefundPercent, level * _cfg.Mage.ManaPerLevel);
+
+    private double MinionPowerPct(int level) => level * _cfg.Summoner.MinionPowerPerLevel;
+
+    private double SummonPoints(int level) => level * _cfg.Summoner.SummonAbilityPerLevel;
+
+    private int SummonSlots(int level)
+    {
+        double pts = SummonPoints(level);
+        int n = 0;
+        for (int i = 0; i < _cfg.SummonSlotThresholds.Count && i < 2; i++)
+            if (pts >= _cfg.SummonSlotThresholds[i]) n++;
+        return n;
+    }
 
     private static bool WeaponMatches(Item? item, PlayerClass c)
     {
@@ -414,6 +463,40 @@ public class ClassLevelPlugin : TerrariaPlugin
             PlayerClass.Summoner => item.summon || item.sentry,
             _ => false
         };
+    }
+
+    private static bool HasActiveMinion(int playerIndex)
+    {
+        for (int i = 0; i < Main.maxProjectiles; i++)
+        {
+            var pr = Main.projectile[i];
+            if (pr != null && pr.active && pr.owner == playerIndex && pr.minion) return true;
+        }
+        return false;
+    }
+
+    // Ringkasan bonus untuk /exp
+    private IEnumerable<string> BonusLines(PlayerClass c, int lvl)
+    {
+        switch (c)
+        {
+            case PlayerClass.Melee:
+                yield return $"Damage melee +{DamagePct(c, lvl):0.#}% | Critical +{CritPct(c, lvl):0.#}%";
+                yield return $"Pertahanan: damage diterima -{DefensePct(lvl):0.#}%";
+                break;
+            case PlayerClass.Ranger:
+                yield return $"Damage jarak jauh +{DamagePct(c, lvl):0.#}% | Critical +{CritPct(c, lvl):0.#}%";
+                yield return $"Kecepatan serangan: peluang serangan ekstra {AttackSpeedPct(lvl):0.#}%";
+                break;
+            case PlayerClass.Mage:
+                yield return $"Magic damage +{DamagePct(c, lvl):0.#}% | Critical magic +{CritPct(c, lvl):0.#}%";
+                yield return $"Buff mana: {ManaRefundPct(lvl):0.#}% mana terpakai dikembalikan";
+                break;
+            case PlayerClass.Summoner:
+                yield return $"Summon damage +{DamagePct(c, lvl):0.#}% | Kekuatan minion +{MinionPowerPct(lvl):0.#}%";
+                yield return $"Kemampuan summon: +{SummonSlots(lvl)} slot minion ({SummonPoints(lvl):0.#} poin)";
+                break;
+        }
     }
 
     // ---------- Hook ----------
@@ -469,6 +552,11 @@ public class ClassLevelPlugin : TerrariaPlugin
 
     private void OnLeave(LeaveEventArgs args)
     {
+        int i = args.Who;
+        if (i >= 0 && i < 256)
+        {
+            _lastLife[i] = 0; _lastMana[i] = 0; _defensePool[i] = 0; _manaPool[i] = 0;
+        }
         SaveData();
     }
 
@@ -519,20 +607,28 @@ public class ClassLevelPlugin : TerrariaPlugin
         if (!npc.active || npc.friendly || npc.townNPC || npc.life <= 0 || npc.dontTakeDamage) return;
 
         var held = p.TPlayer.inventory[p.TPlayer.selectedItem];
-        if (!WeaponMatches(held, cls)) return;
+        bool weaponOk = WeaponMatches(held, cls);
 
         double baseDmg = e.Damage;
-        double extra = baseDmg * (d.Level * DamagePerLevel(cls) / 100.0);
-
-        // Bonus critical: kalau hit bukan crit, ada peluang jadi "crit" (+100% damage dasar)
+        double extra = 0;
         bool wasCrit = Convert.ToInt32(e.Critical) != 0;
-        if (!wasCrit && Random.Shared.NextDouble() < d.Level * _cfg.CritChancePerLevel / 100.0)
+
+        // 1) Bonus damage kelas (hanya jika senjata cocok dengan kelas)
+        if (weaponOk)
+            extra += baseDmg * DamagePct(cls, d.Level) / 100.0;
+
+        // 2) Bonus critical: kalau hit bukan crit, ada peluang jadi "crit" (+100% damage dasar)
+        if (weaponOk && !wasCrit && cls != PlayerClass.Summoner &&
+            Random.Shared.NextDouble() < CritPct(cls, d.Level) / 100.0)
             extra += baseDmg;
 
-        // Ranger: bonus kecepatan serangan (tembakan cepat)
-        if (cls == PlayerClass.Ranger &&
-            Random.Shared.NextDouble() < d.Level * _cfg.RangerRapidShotPerLevel / 100.0)
-            extra += baseDmg * 0.6;
+        // 3) Bonus khusus kelas
+        if (cls == PlayerClass.Ranger && weaponOk &&
+            Random.Shared.NextDouble() < AttackSpeedPct(d.Level) / 100.0)
+            extra += baseDmg * _cfg.RapidShotDamageMultiplier; // serangan ekstra (kecepatan serangan)
+
+        if (cls == PlayerClass.Summoner && HasActiveMinion(p.Index))
+            extra += baseDmg * MinionPowerPct(d.Level) / 100.0; // kekuatan minion
 
         int extraInt = (int)extra;
         if (extraInt < 1) return;
@@ -549,8 +645,64 @@ public class ClassLevelPlugin : TerrariaPlugin
         TSPlayer.All.SendData(PacketTypes.NpcUpdate, "", npcId);
     }
 
+    // Dipanggil tiap frame: pertahanan Melee (kembalikan sebagian nyawa) dan mana Mage (kembalikan sebagian mana)
+    private void TrackDefenseAndMana()
+    {
+        foreach (var p in TShock.Players)
+        {
+            if (p == null || !p.Active) continue;
+            int i = p.Index;
+            var pl = p.TPlayer;
+            int life = pl.statLife;
+            int mana = pl.statMana;
+
+            if (TryGet(p, out var d))
+            {
+                var cls = d.GetClass();
+
+                // Melee: damage yang diterima dikurangi dengan menyembuhkan sebagian nyawa yang hilang
+                if (cls == PlayerClass.Melee && !pl.dead && life > 0 && _lastLife[i] > 0)
+                {
+                    int lost = _lastLife[i] - life;
+                    if (lost > 0)
+                    {
+                        _defensePool[i] += lost * DefensePct(d.Level) / 100.0;
+                        int back = (int)_defensePool[i];
+                        if (back >= 1)
+                        {
+                            _defensePool[i] -= back;
+                            p.Heal(back);
+                        }
+                    }
+                }
+
+                // Mage: sebagian mana yang terpakai dikembalikan lewat Mana Star (tiap 100 mana)
+                if (cls == PlayerClass.Mage && !pl.dead && _lastMana[i] > 0)
+                {
+                    int spent = _lastMana[i] - mana;
+                    if (spent > 0)
+                    {
+                        _manaPool[i] += spent * ManaRefundPct(d.Level) / 100.0;
+                        int stars = (int)(_manaPool[i] / 100.0);
+                        if (stars >= 1)
+                        {
+                            stars = Math.Min(stars, 5);
+                            _manaPool[i] -= stars * 100.0;
+                            p.GiveItem(ItemID.Star, stars);
+                        }
+                    }
+                }
+            }
+
+            _lastLife[i] = life;
+            _lastMana[i] = mana;
+        }
+    }
+
     private void OnGameUpdate(EventArgs args)
     {
+        TrackDefenseAndMana();
+
         if (++_frame < 60) return;
         _frame = 0;
         _seconds++;
@@ -571,9 +723,13 @@ public class ClassLevelPlugin : TerrariaPlugin
                 continue;
             }
 
-            if (_seconds % 5 == 0 && BuffTiers.TryGetValue(cls, out var tiers))
-                foreach (var (lvl, buff) in tiers)
-                    if (d.Level >= lvl) p.SetBuff(buff, 600);
+            // Summoner: kemampuan summon = buff slot minion tambahan
+            if (cls == PlayerClass.Summoner && _seconds % 5 == 0)
+            {
+                int slots = SummonSlots(d.Level);
+                if (slots >= 1) p.SetBuff(BuffID.Summoning, 600);
+                if (slots >= 2) p.SetBuff(BuffID.Bewitched, 600);
+            }
         }
 
         if (_seconds % 60 == 0) SaveData();
@@ -655,8 +811,8 @@ public class ClassLevelPlugin : TerrariaPlugin
         if (d.GetClass() == PlayerClass.None) { a.Player.SendInfoMessage("Belum memilih kelas. /class"); return; }
         var cls = d.GetClass();
         a.Player.SendInfoMessage($"[{d.Class}] Level {d.Level}/{_cfg.MaxLevel} | EXP {d.Exp}/{ExpNeeded(d.Level)}");
-        a.Player.SendInfoMessage(
-            $"Bonus damage +{d.Level * DamagePerLevel(cls):0.#}% | Bonus crit +{d.Level * _cfg.CritChancePerLevel:0.#}%");
+        foreach (var line in BonusLines(cls, d.Level))
+            a.Player.SendInfoMessage(line);
     }
 
     // /classadmin setlevel <pemain> <level> | reset <pemain> | setclass <pemain> <kelas> | reload

@@ -103,6 +103,11 @@ public class ClassLevelConfig
     public MageBonus Mage { get; set; } = new();
     public SummonerBonus Summoner { get; set; } = new();
 
+    // Tampilkan angka bonus damage (oranye) di atas monster yang kamu pukul
+    public bool ShowBonusDamagePopup { get; set; } = true;
+    // true = bonus hanya aktif jika senjata cocok dengan kelas. false = bonus aktif dengan senjata apa pun.
+    public bool RequireMatchingWeapon { get; set; } = true;
+
     // Batas maksimal agar tidak kebal / mana tak terbatas
     public double MaxDefensePercent { get; set; } = 75;
     public double MaxManaRefundPercent { get; set; } = 75;
@@ -224,7 +229,7 @@ public class ClassLevelPlugin : TerrariaPlugin
     public override string Name => "ClassLevel";
     public override string Author => "Claude";
     public override string Description => "Pilih kelas (Melee/Ranger/Mage/Summoner), EXP, level 1-100, dan bonus kelas.";
-    public override Version Version => new(1, 2, 0);
+    public override Version Version => new(1, 3, 0);
 
     private ClassLevelConfig _cfg = new();
     private Dictionary<int, int> _overrides = new();
@@ -239,6 +244,13 @@ public class ClassLevelPlugin : TerrariaPlugin
     private readonly int[] _lastMana = new int[256];
     private readonly double[] _defensePool = new double[256];
     private readonly double[] _manaPool = new double[256];
+
+    // Data diagnosis untuk /classdebug
+    private readonly int[] _dbgStrikes = new int[256];
+    private readonly int[] _dbgBonus = new int[256];
+    private readonly int[] _dbgLastBase = new int[256];
+    private readonly int[] _dbgLastExtra = new int[256];
+    private bool _trackErrorLogged;
 
     public ClassLevelPlugin(Main game) : base(game) { }
 
@@ -260,6 +272,7 @@ public class ClassLevelPlugin : TerrariaPlugin
         Commands.ChatCommands.Add(new Command(PermUse, CmdClass, "class", "kelas"));
         Commands.ChatCommands.Add(new Command(PermUse, CmdExp, "exp", "level"));
         Commands.ChatCommands.Add(new Command(PermAdmin, CmdAdmin, "classadmin"));
+        Commands.ChatCommands.Add(new Command(PermUse, CmdDebug, "classdebug"));
     }
 
     protected override void Dispose(bool disposing)
@@ -595,11 +608,18 @@ public class ClassLevelPlugin : TerrariaPlugin
 
     private void OnNpcStrike(object? sender, GetDataHandlers.NPCStrikeEventArgs e)
     {
+        try { HandleStrike(e); }
+        catch (Exception ex) { TShock.Log.ConsoleError($"[ClassLevel] Error bonus serangan: {ex}"); }
+    }
+
+    private void HandleStrike(GetDataHandlers.NPCStrikeEventArgs e)
+    {
         if (e.Handled) return;
         var p = e.Player;
         if (!TryGet(p, out var d)) return;
         var cls = d.GetClass();
         if (cls == PlayerClass.None) return;
+        _dbgStrikes[p.Index]++;
 
         int npcId = e.ID;
         if (npcId < 0 || npcId >= Main.maxNPCs) return;
@@ -607,9 +627,10 @@ public class ClassLevelPlugin : TerrariaPlugin
         if (!npc.active || npc.friendly || npc.townNPC || npc.life <= 0 || npc.dontTakeDamage) return;
 
         var held = p.TPlayer.inventory[p.TPlayer.selectedItem];
-        bool weaponOk = WeaponMatches(held, cls);
+        bool weaponOk = !_cfg.RequireMatchingWeapon || WeaponMatches(held, cls);
 
-        double baseDmg = e.Damage;
+        // Cadangan: kalau damage dari paket tidak masuk akal, pakai damage senjata yang dipegang
+        double baseDmg = (e.Damage > 0 && e.Damage < 30000) ? e.Damage : Math.Max(1, held?.damage ?? 1);
         double extra = 0;
         bool wasCrit = Convert.ToInt32(e.Critical) != 0;
 
@@ -643,6 +664,12 @@ public class ClassLevelPlugin : TerrariaPlugin
             npc.checkDead();
         }
         TSPlayer.All.SendData(PacketTypes.NpcUpdate, "", npcId);
+
+        _dbgBonus[p.Index]++;
+        _dbgLastBase[p.Index] = (int)baseDmg;
+        _dbgLastExtra[p.Index] = extraInt;
+        if (_cfg.ShowBonusDamagePopup)
+            PopupAt(p, $"+{extraInt}", Color.Orange, npc.Center.X, npc.Center.Y - npc.height / 2f - 16f);
     }
 
     // Dipanggil tiap frame: pertahanan Melee (kembalikan sebagian nyawa) dan mana Mage (kembalikan sebagian mana)
@@ -701,7 +728,15 @@ public class ClassLevelPlugin : TerrariaPlugin
 
     private void OnGameUpdate(EventArgs args)
     {
-        TrackDefenseAndMana();
+        try { TrackDefenseAndMana(); }
+        catch (Exception ex)
+        {
+            if (!_trackErrorLogged)
+            {
+                _trackErrorLogged = true;
+                TShock.Log.ConsoleError($"[ClassLevel] Error pelacak pertahanan/mana: {ex}");
+            }
+        }
 
         if (++_frame < 60) return;
         _frame = 0;
@@ -724,11 +759,18 @@ public class ClassLevelPlugin : TerrariaPlugin
             }
 
             // Summoner: kemampuan summon = buff slot minion tambahan
-            if (cls == PlayerClass.Summoner && _seconds % 5 == 0)
+            if (cls == PlayerClass.Summoner && _seconds % 3 == 0)
             {
-                int slots = SummonSlots(d.Level);
-                if (slots >= 1) p.SetBuff(BuffID.Summoning, 600);
-                if (slots >= 2) p.SetBuff(BuffID.Bewitched, 600);
+                try
+                {
+                    int slots = SummonSlots(d.Level);
+                    if (slots >= 1) p.SetBuff(BuffID.Summoning, 600, true);
+                    if (slots >= 2) p.SetBuff(BuffID.Bewitched, 600, true);
+                }
+                catch (Exception ex)
+                {
+                    TShock.Log.ConsoleError($"[ClassLevel] Error buff summoner: {ex}");
+                }
             }
         }
 
@@ -742,6 +784,12 @@ public class ClassLevelPlugin : TerrariaPlugin
     {
         // Paket 119 = combat text berupa teks (paket 81 hanya menampilkan angka, makanya sebelumnya muncul "0")
         p.SendData((PacketTypes)119, text, (int)color.PackedValue, p.X, p.Y - 48 - extraUp);
+    }
+
+    // Teks melayang di posisi tertentu (mis. di atas monster)
+    private static void PopupAt(TSPlayer p, string text, Color color, float x, float y)
+    {
+        p.SendData((PacketTypes)119, text, (int)color.PackedValue, x, y);
     }
 
     private void GiveExp(TSPlayer p, PlayerData d, int amount)
@@ -813,6 +861,23 @@ public class ClassLevelPlugin : TerrariaPlugin
         a.Player.SendInfoMessage($"[{d.Class}] Level {d.Level}/{_cfg.MaxLevel} | EXP {d.Exp}/{ExpNeeded(d.Level)}");
         foreach (var line in BonusLines(cls, d.Level))
             a.Player.SendInfoMessage(line);
+    }
+
+    // /classdebug: periksa apakah bonus terdeteksi dan diterapkan
+    private void CmdDebug(CommandArgs a)
+    {
+        var p = a.Player;
+        if (!TryGet(p, out var d)) { p.SendErrorMessage("Login dulu."); return; }
+        var cls = d.GetClass();
+        var held = p.TPlayer.inventory[p.TPlayer.selectedItem];
+        int i = p.Index;
+
+        p.SendInfoMessage($"[Debug] Plugin v{Version} | Kelas {d.Class} | Level {d.Level}");
+        p.SendInfoMessage($"[Debug] Senjata: {held?.Name} dmg={held?.damage} melee={held?.melee} ranged={held?.ranged} magic={held?.magic} summon={held?.summon} sentry={held?.sentry}");
+        p.SendInfoMessage($"[Debug] Senjata cocok dengan kelas: {WeaponMatches(held, cls)} | RequireMatchingWeapon: {_cfg.RequireMatchingWeapon}");
+        p.SendInfoMessage($"[Debug] Hit terdeteksi: {_dbgStrikes[i]} | bonus diterapkan: {_dbgBonus[i]} | bonus terakhir: +{_dbgLastExtra[i]} (dari damage {_dbgLastBase[i]})");
+        if (cls == PlayerClass.Summoner)
+            p.SendInfoMessage($"[Debug] Poin summon {SummonPoints(d.Level):0.#} => slot {SummonSlots(d.Level)} | buff Summoning aktif: {p.TPlayer.HasBuff(BuffID.Summoning)} | Bewitched aktif: {p.TPlayer.HasBuff(BuffID.Bewitched)}");
     }
 
     // /classadmin setlevel <pemain> <level> | reset <pemain> | setclass <pemain> <kelas> | reload

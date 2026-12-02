@@ -543,7 +543,8 @@ public class ClassLevelPlugin : TerrariaPlugin
     // Teks melayang di atas kepala pemain (hanya terlihat oleh pemain itu)
     private static void Popup(TSPlayer p, string text, Color color, float extraUp)
     {
-        p.SendData(PacketTypes.CreateCombatText, text, (int)color.PackedValue, p.X, p.Y - 48 - extraUp);
+        // Paket 119 = combat text berupa teks (paket 81 hanya menampilkan angka, makanya sebelumnya muncul "0")
+        p.SendData((PacketTypes)119, text, (int)color.PackedValue, p.X, p.Y - 48 - extraUp);
     }
 
     private void GiveExp(TSPlayer p, PlayerData d, int amount)

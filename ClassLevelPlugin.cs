@@ -35,22 +35,27 @@ public class ClassLevelConfig
 
     // ===== Kurva level =====
     // EXP untuk naik dari level L: Base + Linear*(L-1) + Quadratic*(L-1)^2
-    // Default: level 1->2 = 40 EXP, total sampai level 100 sekitar 554 ribu EXP.
-    public double LevelBaseExp { get; set; } = 40;
-    public double LevelLinearExp { get; set; } = 15;
-    public double LevelQuadraticExp { get; set; } = 1.5;
+    // Default (mode sulit): level 1->2 = 80 EXP, total sampai level 100 sekitar 1,1 juta EXP.
+    public double LevelBaseExp { get; set; } = 80;
+    public double LevelLinearExp { get; set; } = 30;
+    public double LevelQuadraticExp { get; set; } = 3;
 
     // ===== EXP monster =====
     // Pengali global semua EXP (0.5 = lebih sulit, 2 = lebih mudah)
-    public double ExpMultiplier { get; set; } = 1.0;
+    public double ExpMultiplier { get; set; } = 0.7;
+
+    // Angka EXP yang muncul di atas kepala saat membunuh monster. {0} = jumlah EXP.
+    public bool ShowExpPopup { get; set; } = true;
+    public string ExpPopupFormat { get; set; } = "+{0} EXP";
+    public bool ShowLevelUpPopup { get; set; } = true;
     // Jika true, EXP dibagi rata ke semua pemain yang ikut memukul. Jika false, semua dapat penuh.
     public bool SplitExpBetweenPlayers { get; set; } = false;
 
     // Rumus monster biasa: EXP = (nyawa * (1 + defense/20) * (1 + damage/150)) ^ ExpPower * ExpScale
-    // Contoh: Blue Slime ~3 EXP, Zombie ~5, Armored Skeleton ~17, musuh Solar Pillar ~90.
+    // Contoh (dengan ExpMultiplier 0.7): Slime 2 EXP, Zombie 2, Armored Skeleton ~9, musuh Solar Pillar ~50.
     public double ExpPower { get; set; } = 0.6;
-    public double ExpScale { get; set; } = 0.4;
-    public int MinExp { get; set; } = 1;
+    public double ExpScale { get; set; } = 0.25;
+    public int MinExp { get; set; } = 2; // monster paling lemah (slime, zombie) memberi 2 EXP
     // Boss/mini boss yang tidak ada di daftar ExpOverrides memakai rumus x pengali ini
     public double UnlistedBossMultiplier { get; set; } = 4.0;
 
@@ -535,18 +540,26 @@ public class ClassLevelPlugin : TerrariaPlugin
 
     // ---------- EXP & Level ----------
 
+    // Teks melayang di atas kepala pemain (hanya terlihat oleh pemain itu)
+    private static void Popup(TSPlayer p, string text, Color color, float extraUp)
+    {
+        p.SendData(PacketTypes.CreateCombatText, text, (int)color.PackedValue, p.X, p.Y - 48 - extraUp);
+    }
+
     private void GiveExp(TSPlayer p, PlayerData d, int amount)
     {
         if (d.Level >= _cfg.MaxLevel) return;
         d.Exp += amount;
-        p.SendData(PacketTypes.CreateCombatText, $"+{amount} EXP", (int)Color.Yellow.PackedValue, p.X, p.Y);
+        if (_cfg.ShowExpPopup)
+            Popup(p, string.Format(_cfg.ExpPopupFormat, amount), Color.LimeGreen, 0);
 
         while (d.Level < _cfg.MaxLevel && d.Exp >= ExpNeeded(d.Level))
         {
             d.Exp -= ExpNeeded(d.Level);
             d.Level++;
             p.SendMessage($"Selamat! Anda naik ke Level {d.Level}!", Color.Gold);
-            p.SendData(PacketTypes.CreateCombatText, $"LEVEL {d.Level}!", (int)Color.Gold.PackedValue, p.X, p.Y);
+            if (_cfg.ShowLevelUpPopup)
+                Popup(p, $"LEVEL {d.Level}!", Color.Gold, 28);
         }
         if (d.Level >= _cfg.MaxLevel) d.Exp = 0;
     }

@@ -3,7 +3,6 @@ using System.Text.Json;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
-using Terraria.ModLoader;
 using TerrariaApi.Server;
 using TShockAPI;
 using TShockAPI.Hooks;

@@ -1,0 +1,31 @@
+name: Build ClassLevel
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+
+      - name: Build
+        run: dotnet build ClassLevel.csproj -c Release -o out
+
+      - name: Kumpulkan file plugin
+        run: |
+          mkdir -p ClassLevel-Plugin
+          cp out/ClassLevel.dll ClassLevel-Plugin/
+          cp out/YamlDotNet.dll ClassLevel-Plugin/
+          cp ClassLevel.yml ClassLevel-Plugin/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClassLevel-Plugin
+          path: ClassLevel-Plugin/

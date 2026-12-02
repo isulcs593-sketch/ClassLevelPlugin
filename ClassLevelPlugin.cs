@@ -393,13 +393,12 @@ public class ClassLevelPlugin : TerrariaPlugin
     private static bool WeaponMatches(Item? item, PlayerClass c)
     {
         if (item == null || item.IsAir || item.damage <= 0) return false;
-        var dc = item.DamageType;
         return c switch
         {
-            PlayerClass.Melee => dc.CountsAsClass(DamageClass.Melee),
-            PlayerClass.Ranger => dc.CountsAsClass(DamageClass.Ranged),
-            PlayerClass.Mage => dc.CountsAsClass(DamageClass.Magic),
-            PlayerClass.Summoner => dc.CountsAsClass(DamageClass.Summon),
+            PlayerClass.Melee => item.melee,
+            PlayerClass.Ranger => item.ranged,
+            PlayerClass.Mage => item.magic,
+            PlayerClass.Summoner => item.summon || item.sentry,
             _ => false
         };
     }
@@ -495,7 +494,7 @@ public class ClassLevelPlugin : TerrariaPlugin
         // Pastikan kill credit tetap ke pemain ini
         npc.lastInteraction = p.Index;
         npc.playerInteraction[p.Index] = true;
-        p.DamageNPC(npc, extraInt);
+        p.StrikeNPC(npcId, extraInt, 0f, 0);
     }
 
     private void OnGameUpdate(EventArgs args)

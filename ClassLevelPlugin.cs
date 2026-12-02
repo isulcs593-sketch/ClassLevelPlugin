@@ -863,6 +863,14 @@ public class ClassLevelPlugin : TerrariaPlugin
             a.Player.SendInfoMessage(line);
     }
 
+    private static bool PlayerHasBuff(TSPlayer p, int buffId)
+    {
+        var types = p.TPlayer.buffType;
+        for (int i = 0; i < types.Length; i++)
+            if (types[i] == buffId) return true;
+        return false;
+    }
+
     // /classdebug: periksa apakah bonus terdeteksi dan diterapkan
     private void CmdDebug(CommandArgs a)
     {
@@ -877,7 +885,7 @@ public class ClassLevelPlugin : TerrariaPlugin
         p.SendInfoMessage($"[Debug] Senjata cocok dengan kelas: {WeaponMatches(held, cls)} | RequireMatchingWeapon: {_cfg.RequireMatchingWeapon}");
         p.SendInfoMessage($"[Debug] Hit terdeteksi: {_dbgStrikes[i]} | bonus diterapkan: {_dbgBonus[i]} | bonus terakhir: +{_dbgLastExtra[i]} (dari damage {_dbgLastBase[i]})");
         if (cls == PlayerClass.Summoner)
-            p.SendInfoMessage($"[Debug] Poin summon {SummonPoints(d.Level):0.#} => slot {SummonSlots(d.Level)} | buff Summoning aktif: {p.TPlayer.HasBuff(BuffID.Summoning)} | Bewitched aktif: {p.TPlayer.HasBuff(BuffID.Bewitched)}");
+            p.SendInfoMessage($"[Debug] Poin summon {SummonPoints(d.Level):0.#} => slot {SummonSlots(d.Level)} | buff Summoning aktif: {PlayerHasBuff(p, BuffID.Summoning)} | Bewitched aktif: {PlayerHasBuff(p, BuffID.Bewitched)}");
     }
 
     // /classadmin setlevel <pemain> <level> | reset <pemain> | setclass <pemain> <kelas> | reload

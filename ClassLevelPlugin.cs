@@ -48,6 +48,17 @@ public class ClassLevelConfig
     public bool ShowExpPopup { get; set; } = true;
     public string ExpPopupFormat { get; set; } = "+{0} EXP";
     public bool ShowLevelUpPopup { get; set; } = true;
+
+    // Tampilkan kelas dan level di chat global.
+    // {0} = kelas, {1} = level, {2} = nama pemain, {3} = isi chat
+    public bool ShowLevelInChat { get; set; } = true;
+    public string ChatFormat { get; set; } = "[{0} level {1}] <{2}>: {3}";
+
+    // Tag kelas dan level di chat global. Token: {tag} {name} {text}; di ChatTagFormat: {class} {level}
+    public bool EnableChatTag { get; set; } = true;
+    public string ChatFormat { get; set; } = "[{tag}] <{name}>: {text}";
+    public string ChatTagFormat { get; set; } = "{class} level {level}";
+    public bool ColoredChatTag { get; set; } = true; // warna tag sesuai kelas
     // Jika true, EXP dibagi rata ke semua pemain yang ikut memukul. Jika false, semua dapat penuh.
     public bool SplitExpBetweenPlayers { get; set; } = false;
 
@@ -230,6 +241,8 @@ public class ClassLevelPlugin : TerrariaPlugin
         ServerApi.Hooks.ServerLeave.Register(this, OnLeave);
         ServerApi.Hooks.GamePostInitialize.Register(this, OnPostInitialize);
         PlayerHooks.PlayerPostLogin += OnPostLogin;
+        PlayerHooks.PlayerChat += OnPlayerChat;
+        PlayerHooks.PlayerChat += OnPlayerChat;
         GetDataHandlers.NPCStrike += OnNpcStrike;
 
         Commands.ChatCommands.Add(new Command(PermUse, CmdClass, "class", "kelas"));
@@ -246,6 +259,8 @@ public class ClassLevelPlugin : TerrariaPlugin
             ServerApi.Hooks.ServerLeave.Deregister(this, OnLeave);
             ServerApi.Hooks.GamePostInitialize.Deregister(this, OnPostInitialize);
             PlayerHooks.PlayerPostLogin -= OnPostLogin;
+            PlayerHooks.PlayerChat -= OnPlayerChat;
+            PlayerHooks.PlayerChat -= OnPlayerChat;
             GetDataHandlers.NPCStrike -= OnNpcStrike;
             SaveData();
         }
@@ -424,6 +439,53 @@ public class ClassLevelPlugin : TerrariaPlugin
         {
             p.SendSuccessMessage($"Kelas: {d.Class} | Level {d.Level} | EXP {d.Exp}/{ExpNeeded(d.Level)}");
         }
+    }
+
+    private static string ClassColor(PlayerClass c) => c switch
+    {
+        PlayerClass.Melee => "FF6B6B",
+        PlayerClass.Ranger => "6BFF8A",
+        PlayerClass.Mage => "6BA8FF",
+        PlayerClass.Summoner => "C58BFF",
+        _ => "FFFFFF"
+    };
+
+    // Chat global: [Melee level 22] <Raphael>: hai
+    private void OnPlayerChat(PlayerChatEventArgs e)
+    {
+        if (!_cfg.EnableChatTag) return;
+        var p = e.Player;
+        if (p == null || !TryGet(p, out var d)) return;
+        var cls = d.GetClass();
+        if (cls == PlayerClass.None) return; // belum pilih kelas: chat biasa
+
+        string tag = _cfg.ChatTagFormat
+            .Replace("{class}", d.Class)
+            .Replace("{level}", d.Level.ToString());
+        if (_cfg.ColoredChatTag)
+            tag = $"[c/{ClassColor(cls)}:{tag}]";
+
+        string text = _cfg.ChatFormat
+            .Replace("{tag}", tag)
+            .Replace("{name}", p.Name)
+            .Replace("{text}", e.RawText);
+
+        e.Handled = true; // batalkan format bawaan TShock, kirim format kita
+        TShock.Utils.Broadcast(text, p.Group.R, p.Group.G, p.Group.B);
+    }
+
+    // Chat global: [Melee level 22] <Raphael>: hai
+    private void OnPlayerChat(PlayerChatEventArgs e)
+    {
+        if (!_cfg.ShowLevelInChat || e.Handled) return;
+        var p = e.Player;
+        if (!TryGet(p, out var d) || d.GetClass() == PlayerClass.None) return; // tanpa kelas: chat normal
+
+        var text = string.Format(_cfg.ChatFormat, d.Class, d.Level, p.Name, e.RawText);
+        var g = p.Group;
+        TSPlayer.All.SendMessage(text, new Color(g.R, g.G, g.B));
+        TShock.Log.Info($"[Chat] {p.Name} ({d.Class} Lv.{d.Level}): {e.RawText}");
+        e.Handled = true;
     }
 
     private void OnLeave(LeaveEventArgs args)

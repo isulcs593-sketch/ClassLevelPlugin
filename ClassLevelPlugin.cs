@@ -10,7 +10,7 @@ using YamlDotNet.Serialization;
 
 namespace ClassLevel;
 
-public enum PlayerClass { None, Melee, Ranger, Mage, Summoner }
+public enum PlayerClass { None, Melee, Ranger, Mage, Summoner, Omni }
 
 public class PlayerData
 {
@@ -42,6 +42,15 @@ public class MageBonus
     public double DamagePerLevel { get; set; } = 0.5;  // bonus magic damage
     public double CritPerLevel { get; set; } = 0.5;    // bonus critical hit magic
     public double ManaPerLevel { get; set; } = 0.5;    // buff mana: mana yang terpakai dikembalikan
+}
+
+// Omni: memakai bonus semua kelas sekaligus. Bonus damage dan critical mengikuti jenis senjata yang dipegang.
+// Pertahanan (Melee), mana (Mage), kecepatan serangan (Ranger), kekuatan minion dan slot summon (Summoner) selalu aktif.
+public class OmniBonus
+{
+    // Pengali semua bonus Omni. 1.0 = sama kuat dengan kelas biasa (Omni jadi lebih unggul karena punya semua bonus).
+    // Kecilkan (mis. 0.6) agar Omni seimbang dengan kelas lain.
+    public double EffectivenessMultiplier { get; set; } = 0.6;
 }
 
 public class SummonerBonus
@@ -102,6 +111,7 @@ public class ClassLevelConfig
     public RangerBonus Ranger { get; set; } = new();
     public MageBonus Mage { get; set; } = new();
     public SummonerBonus Summoner { get; set; } = new();
+    public OmniBonus Omni { get; set; } = new();
 
     // Tampilkan angka bonus damage (oranye) di atas monster yang kamu pukul
     public bool ShowBonusDamagePopup { get; set; } = true;
@@ -229,7 +239,7 @@ public class ClassLevelPlugin : TerrariaPlugin
     public override string Name => "ClassLevel";
     public override string Author => "Claude";
     public override string Description => "Pilih kelas (Melee/Ranger/Mage/Summoner), EXP, level 1-100, dan bonus kelas.";
-    public override Version Version => new(1, 3, 0);
+    public override Version Version => new(1, 4, 0);
 
     private ClassLevelConfig _cfg = new();
     private Dictionary<int, int> _overrides = new();
@@ -444,25 +454,39 @@ public class ClassLevelPlugin : TerrariaPlugin
         _ => 0
     };
 
-    private double DefensePct(int level) =>
-        Math.Min(_cfg.MaxDefensePercent, level * _cfg.Melee.DefensePerLevel);
+    // Pengali efektivitas: 1.0 untuk kelas biasa, nilai Omni.EffectivenessMultiplier untuk Omni
+    private double Mult(PlayerClass c) => c == PlayerClass.Omni ? _cfg.Omni.EffectivenessMultiplier : 1.0;
 
-    private double AttackSpeedPct(int level) => level * _cfg.Ranger.AttackSpeedPerLevel;
+    private double DefensePct(int level, double mult = 1.0) =>
+        Math.Min(_cfg.MaxDefensePercent, level * _cfg.Melee.DefensePerLevel * mult);
 
-    private double ManaRefundPct(int level) =>
-        Math.Min(_cfg.MaxManaRefundPercent, level * _cfg.Mage.ManaPerLevel);
+    private double AttackSpeedPct(int level, double mult = 1.0) => level * _cfg.Ranger.AttackSpeedPerLevel * mult;
 
-    private double MinionPowerPct(int level) => level * _cfg.Summoner.MinionPowerPerLevel;
+    private double ManaRefundPct(int level, double mult = 1.0) =>
+        Math.Min(_cfg.MaxManaRefundPercent, level * _cfg.Mage.ManaPerLevel * mult);
 
-    private double SummonPoints(int level) => level * _cfg.Summoner.SummonAbilityPerLevel;
+    private double MinionPowerPct(int level, double mult = 1.0) => level * _cfg.Summoner.MinionPowerPerLevel * mult;
 
-    private int SummonSlots(int level)
+    private double SummonPoints(int level, double mult = 1.0) => level * _cfg.Summoner.SummonAbilityPerLevel * mult;
+
+    private int SummonSlots(int level, double mult = 1.0)
     {
-        double pts = SummonPoints(level);
+        double pts = SummonPoints(level, mult);
         int n = 0;
         for (int i = 0; i < _cfg.SummonSlotThresholds.Count && i < 2; i++)
             if (pts >= _cfg.SummonSlotThresholds[i]) n++;
         return n;
+    }
+
+    // Jenis kelas dari senjata yang dipegang (None jika bukan senjata)
+    private static PlayerClass WeaponClassOf(Item? item)
+    {
+        if (item == null || item.IsAir || item.damage <= 0) return PlayerClass.None;
+        if (item.summon || item.sentry) return PlayerClass.Summoner;
+        if (item.magic) return PlayerClass.Mage;
+        if (item.ranged) return PlayerClass.Ranger;
+        if (item.melee) return PlayerClass.Melee;
+        return PlayerClass.None;
     }
 
     private static bool WeaponMatches(Item? item, PlayerClass c)
@@ -474,6 +498,7 @@ public class ClassLevelPlugin : TerrariaPlugin
             PlayerClass.Ranger => item.ranged,
             PlayerClass.Mage => item.magic,
             PlayerClass.Summoner => item.summon || item.sentry,
+            PlayerClass.Omni => WeaponClassOf(item) != PlayerClass.None, // Omni: semua jenis senjata cocok
             _ => false
         };
     }
@@ -509,6 +534,16 @@ public class ClassLevelPlugin : TerrariaPlugin
                 yield return $"Summon damage +{DamagePct(c, lvl):0.#}% | Kekuatan minion +{MinionPowerPct(lvl):0.#}%";
                 yield return $"Kemampuan summon: +{SummonSlots(lvl)} slot minion ({SummonPoints(lvl):0.#} poin)";
                 break;
+            case PlayerClass.Omni:
+            {
+                double m = _cfg.Omni.EffectivenessMultiplier;
+                yield return $"Omni (efektivitas {m * 100:0.#}%): bonus damage dan critical mengikuti senjata yang kamu pegang";
+                yield return $"Melee: damage +{DamagePct(PlayerClass.Melee, lvl) * m:0.#}% | critical +{CritPct(PlayerClass.Melee, lvl) * m:0.#}% | pertahanan -{DefensePct(lvl, m):0.#}% damage diterima";
+                yield return $"Ranger: damage +{DamagePct(PlayerClass.Ranger, lvl) * m:0.#}% | critical +{CritPct(PlayerClass.Ranger, lvl) * m:0.#}% | serangan ekstra {AttackSpeedPct(lvl, m):0.#}%";
+                yield return $"Mage: damage +{DamagePct(PlayerClass.Mage, lvl) * m:0.#}% | critical +{CritPct(PlayerClass.Mage, lvl) * m:0.#}% | mana kembali {ManaRefundPct(lvl, m):0.#}%";
+                yield return $"Summoner: damage +{DamagePct(PlayerClass.Summoner, lvl) * m:0.#}% | minion +{MinionPowerPct(lvl, m):0.#}% | +{SummonSlots(lvl, m)} slot minion ({SummonPoints(lvl, m):0.#} poin)";
+                break;
+            }
         }
     }
 
@@ -522,7 +557,7 @@ public class ClassLevelPlugin : TerrariaPlugin
         if (d.GetClass() == PlayerClass.None)
         {
             p.SendInfoMessage("Selamat datang! Pilih kelas kamu dulu dengan perintah:");
-            p.SendInfoMessage("/class melee | /class ranger | /class mage | /class summoner");
+            p.SendInfoMessage("/class melee | /class ranger | /class mage | /class summoner | /class omni");
         }
         else
         {
@@ -536,6 +571,7 @@ public class ClassLevelPlugin : TerrariaPlugin
         PlayerClass.Ranger => "6BFF8A",
         PlayerClass.Mage => "6BA8FF",
         PlayerClass.Summoner => "C58BFF",
+        PlayerClass.Omni => "FFD93D",
         _ => "FFFFFF"
     };
 
@@ -627,7 +663,11 @@ public class ClassLevelPlugin : TerrariaPlugin
         if (!npc.active || npc.friendly || npc.townNPC || npc.life <= 0 || npc.dontTakeDamage) return;
 
         var held = p.TPlayer.inventory[p.TPlayer.selectedItem];
-        bool weaponOk = !_cfg.RequireMatchingWeapon || WeaponMatches(held, cls);
+        // Kelas bonus yang dipakai untuk pukulan ini: kelas pemain, atau (untuk Omni) jenis senjata yang dipegang
+        var bonusCls = cls == PlayerClass.Omni ? WeaponClassOf(held) : cls;
+        double mult = Mult(cls);
+        bool weaponOk = bonusCls != PlayerClass.None &&
+                        (!_cfg.RequireMatchingWeapon || WeaponMatches(held, bonusCls));
 
         // Cadangan: kalau damage dari paket tidak masuk akal, pakai damage senjata yang dipegang
         double baseDmg = (e.Damage > 0 && e.Damage < 30000) ? e.Damage : Math.Max(1, held?.damage ?? 1);
@@ -636,20 +676,21 @@ public class ClassLevelPlugin : TerrariaPlugin
 
         // 1) Bonus damage kelas (hanya jika senjata cocok dengan kelas)
         if (weaponOk)
-            extra += baseDmg * DamagePct(cls, d.Level) / 100.0;
+            extra += baseDmg * DamagePct(bonusCls, d.Level) * mult / 100.0;
 
         // 2) Bonus critical: kalau hit bukan crit, ada peluang jadi "crit" (+100% damage dasar)
-        if (weaponOk && !wasCrit && cls != PlayerClass.Summoner &&
-            Random.Shared.NextDouble() < CritPct(cls, d.Level) / 100.0)
+        if (weaponOk && !wasCrit && bonusCls != PlayerClass.Summoner &&
+            Random.Shared.NextDouble() < CritPct(bonusCls, d.Level) * mult / 100.0)
             extra += baseDmg;
 
         // 3) Bonus khusus kelas
-        if (cls == PlayerClass.Ranger && weaponOk &&
-            Random.Shared.NextDouble() < AttackSpeedPct(d.Level) / 100.0)
+        if (bonusCls == PlayerClass.Ranger && weaponOk &&
+            Random.Shared.NextDouble() < AttackSpeedPct(d.Level, mult) / 100.0)
             extra += baseDmg * _cfg.RapidShotDamageMultiplier; // serangan ekstra (kecepatan serangan)
 
-        if (cls == PlayerClass.Summoner && HasActiveMinion(p.Index))
-            extra += baseDmg * MinionPowerPct(d.Level) / 100.0; // kekuatan minion
+        // Kekuatan minion: Summoner dan Omni, selama ada minion yang hidup
+        if ((cls == PlayerClass.Summoner || cls == PlayerClass.Omni) && HasActiveMinion(p.Index))
+            extra += baseDmg * MinionPowerPct(d.Level, mult) / 100.0;
 
         int extraInt = (int)extra;
         if (extraInt < 1) return;
@@ -688,12 +729,12 @@ public class ClassLevelPlugin : TerrariaPlugin
                 var cls = d.GetClass();
 
                 // Melee: damage yang diterima dikurangi dengan menyembuhkan sebagian nyawa yang hilang
-                if (cls == PlayerClass.Melee && !pl.dead && life > 0 && _lastLife[i] > 0)
+                if ((cls == PlayerClass.Melee || cls == PlayerClass.Omni) && !pl.dead && life > 0 && _lastLife[i] > 0)
                 {
                     int lost = _lastLife[i] - life;
                     if (lost > 0)
                     {
-                        _defensePool[i] += lost * DefensePct(d.Level) / 100.0;
+                        _defensePool[i] += lost * DefensePct(d.Level, Mult(cls)) / 100.0;
                         int back = (int)_defensePool[i];
                         if (back >= 1)
                         {
@@ -704,12 +745,12 @@ public class ClassLevelPlugin : TerrariaPlugin
                 }
 
                 // Mage: sebagian mana yang terpakai dikembalikan lewat Mana Star (tiap 100 mana)
-                if (cls == PlayerClass.Mage && !pl.dead && _lastMana[i] > 0)
+                if ((cls == PlayerClass.Mage || cls == PlayerClass.Omni) && !pl.dead && _lastMana[i] > 0)
                 {
                     int spent = _lastMana[i] - mana;
                     if (spent > 0)
                     {
-                        _manaPool[i] += spent * ManaRefundPct(d.Level) / 100.0;
+                        _manaPool[i] += spent * ManaRefundPct(d.Level, Mult(cls)) / 100.0;
                         int stars = (int)(_manaPool[i] / 100.0);
                         if (stars >= 1)
                         {
@@ -753,17 +794,17 @@ public class ClassLevelPlugin : TerrariaPlugin
                 {
                     p.SetBuff(BuffID.Frozen, 120); // tahan sampai pilih kelas
                     if (_seconds % 5 == 0)
-                        p.SendWarningMessage("Pilih kelas dulu: /class melee | ranger | mage | summoner");
+                        p.SendWarningMessage("Pilih kelas dulu: /class melee | ranger | mage | summoner | omni");
                 }
                 continue;
             }
 
             // Summoner: kemampuan summon = buff slot minion tambahan
-            if (cls == PlayerClass.Summoner && _seconds % 3 == 0)
+            if ((cls == PlayerClass.Summoner || cls == PlayerClass.Omni) && _seconds % 3 == 0)
             {
                 try
                 {
-                    int slots = SummonSlots(d.Level);
+                    int slots = SummonSlots(d.Level, Mult(cls));
                     if (slots >= 1) p.SetBuff(BuffID.Summoning, 600, true);
                     if (slots >= 2) p.SetBuff(BuffID.Bewitched, 600, true);
                 }
@@ -820,7 +861,7 @@ public class ClassLevelPlugin : TerrariaPlugin
         if (a.Parameters.Count == 0)
         {
             if (d.GetClass() == PlayerClass.None)
-                p.SendInfoMessage("Pilih: /class melee | ranger | mage | summoner");
+                p.SendInfoMessage("Pilih: /class melee | ranger | mage | summoner | omni");
             else
                 p.SendInfoMessage($"Kelas: {d.Class} | Level {d.Level}/{_cfg.MaxLevel} | EXP {d.Exp}/{ExpNeeded(d.Level)}");
             return;
@@ -839,11 +880,12 @@ public class ClassLevelPlugin : TerrariaPlugin
             "ranger" => PlayerClass.Ranger,
             "mage" => PlayerClass.Mage,
             "summoner" => PlayerClass.Summoner,
+            "omni" or "omni-class" or "omniclass" => PlayerClass.Omni,
             _ => null
         };
         if (chosen == null)
         {
-            p.SendErrorMessage("Kelas tidak dikenal. Pilih: melee, ranger, mage, summoner.");
+            p.SendErrorMessage("Kelas tidak dikenal. Pilih: melee, ranger, mage, summoner, omni.");
             return;
         }
 
@@ -884,8 +926,10 @@ public class ClassLevelPlugin : TerrariaPlugin
         p.SendInfoMessage($"[Debug] Senjata: {held?.Name} dmg={held?.damage} melee={held?.melee} ranged={held?.ranged} magic={held?.magic} summon={held?.summon} sentry={held?.sentry}");
         p.SendInfoMessage($"[Debug] Senjata cocok dengan kelas: {WeaponMatches(held, cls)} | RequireMatchingWeapon: {_cfg.RequireMatchingWeapon}");
         p.SendInfoMessage($"[Debug] Hit terdeteksi: {_dbgStrikes[i]} | bonus diterapkan: {_dbgBonus[i]} | bonus terakhir: +{_dbgLastExtra[i]} (dari damage {_dbgLastBase[i]})");
-        if (cls == PlayerClass.Summoner)
-            p.SendInfoMessage($"[Debug] Poin summon {SummonPoints(d.Level):0.#} => slot {SummonSlots(d.Level)} | buff Summoning aktif: {PlayerHasBuff(p, BuffID.Summoning)} | Bewitched aktif: {PlayerHasBuff(p, BuffID.Bewitched)}");
+        if (cls == PlayerClass.Omni)
+            p.SendInfoMessage($"[Debug] Omni: jenis senjata terdeteksi = {WeaponClassOf(held)} | efektivitas {Mult(cls) * 100:0.#}%");
+        if (cls == PlayerClass.Summoner || cls == PlayerClass.Omni)
+            p.SendInfoMessage($"[Debug] Poin summon {SummonPoints(d.Level, Mult(cls)):0.#} => slot {SummonSlots(d.Level, Mult(cls))} | buff Summoning aktif: {PlayerHasBuff(p, BuffID.Summoning)} | Bewitched aktif: {PlayerHasBuff(p, BuffID.Bewitched)}");
     }
 
     // /classadmin setlevel <pemain> <level> | reset <pemain> | setclass <pemain> <kelas> | reload
